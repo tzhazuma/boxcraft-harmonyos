@@ -1121,7 +1121,8 @@ napi_value StartVm(napi_env env, napi_callback_info info) {
         argv.push_back("-netdev");
         argv.push_back("user,id=net0");
         argv.push_back("-device");
-        argv.push_back("virtio-net-pci,netdev=net0");
+        // romfile= disables the option ROM lookup (no efi-virtio.rom needed for direct kernel boot)
+        argv.push_back("virtio-net-pci,netdev=net0,romfile=");
     }
     if (access("/dev/urandom", R_OK) == 0) {
         argv.push_back("-object");
@@ -1135,7 +1136,7 @@ napi_value StartVm(napi_env env, napi_callback_info info) {
             argv.push_back("-drive");
             argv.push_back("if=none,id=hd0,format=qcow2,file=" + disk_path);
             argv.push_back("-device");
-            argv.push_back("virtio-blk-pci,drive=hd0");
+            argv.push_back("virtio-blk-pci,drive=hd0,romfile=");
         }
     }
     if (auto *x = spec.Get("extra_args")) {

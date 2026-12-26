@@ -54,7 +54,7 @@ def main():
         "-append", "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4",
         "-no-reboot",
         "-netdev", "user,id=net0",
-        "-device", "virtio-net-pci,netdev=net0",
+        "-device", "virtio-net-pci,netdev=net0,romfile=",
     ]
     print("host qemu:", qemu_version)
     print("argv:", " ".join(argv), flush=True)
