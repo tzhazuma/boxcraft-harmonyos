@@ -8,7 +8,9 @@ looks up `qemu_system_entry` with `dlsym`, runs it on a native worker thread (no
 and boots **Alpine Linux (arm64) to an interactive shell on the serial console** shown in the ArkUI
 terminal.
 
-> Status: cross-compiled, packaged, signed and statically verified in GitHub Actions.
+> Status: cross-compiled, packaged, signed in GitHub Actions (run 51911635565), published as
+> `boxcraft-qemu-v0.1.0-ohos`, and re-verified after downloading the release asset back (sha256,
+> local `verify-app`, ELF/NEEDED/symbol audit all pass).
 > **Not run on a physical HarmonyOS/OpenHarmony device yet** (no device available in CI). The
 > bundled guest kernel+initramfs was boot-validated in *host* x86_64 `qemu-system-aarch64`
 > (see [Verification](#verification)); that is separate from the cross-compiled OpenHarmony TCI binary.
@@ -16,11 +18,23 @@ terminal.
 ## Release
 
 Release tag **`boxcraft-qemu-v0.1.0-ohos`** on `tzhazuma/boxcraft-harmonyos`:
+<https://github.com/tzhazuma/boxcraft-harmonyos/releases/tag/boxcraft-qemu-v0.1.0-ohos>
+(workflow run: <https://github.com/tzhazuma/boxcraft-harmonyos/actions/runs/51911635565>)
 
-- asset `boxcraft-0.1.0-qemu-openharmony-arm64.hap` (size and full SHA-256 in the release
-  notes and in `SHA256SUMS.txt` attached to the release)
-- `SHA256SUMS.txt`
-- `verify-report.md` (layout / ELF / NEEDED closure / exported symbol audit)
+- asset `boxcraft-0.1.0-qemu-openharmony-arm64.hap` — **62,658,795 bytes**, SHA-256
+  `61910d570827d26632ec133a47e471bfa0b85e01eab7ed5382833b6d3147f017`
+- `SHA256SUMS.txt` — `61910d570827d26632ec133a47e471bfa0b85e01eab7ed5382833b6d3147f017  boxcraft-0.1.0-qemu-openharmony-arm64.hap`
+- `verify-report.md` (layout / ELF / NEEDED closure / exported symbol audit — `## Result: PASS`)
+
+Packaged `libs/arm64-v8a/` (all ELF64 AArch64, NEEDED closure complete):
+
+| file | size (bytes) | SONAME | DT_NEEDED |
+|---|---:|---|---|
+| `libqemu-system-aarch64-tci.so` | 39,924,680 | `libqemu-system-aarch64.so` | `libslirp.so.0`, `libc.so` |
+| `libqemu-img.so` | 4,004,616 | `libqemu-img.so` | `libc.so` |
+| `libboxcraft_qemu.so` | 2,238,832 | `libboxcraft_qemu.so` | `libace_napi.z.so`, `libhilog_ndk.z.so`, `libc++_shared.so`, `libc.so` |
+| `libc++_shared.so` | 1,262,104 | `libc++_shared.so` | `libc.so` (byte-identical to stock NDK STL) |
+| `libslirp.so.0` | 846,584 | `libslirp.so.0` | `libc.so` |
 
 ## What is inside
 
@@ -74,9 +88,9 @@ qemu-system-aarch64
   -initrd <filesDir>/vm/initramfs.cpio.gz
   -append "console=ttyAMA0 rdinit=/init panic=-1 loglevel=4"
   -no-reboot
-  -netdev user,id=net0 -device virtio-net-pci,netdev=net0
+  -netdev user,id=net0 -device virtio-net-pci,netdev=net0,romfile=
   -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0
-  [-drive if=none,id=hd0,format=qcow2,file=<filesDir>/vm/disk.qcow2 -device virtio-blk-pci,drive=hd0]
+  [-drive if=none,id=hd0,format=qcow2,file=<filesDir>/vm/disk.qcow2 -device virtio-blk-pci,drive=hd0,romfile=]
 ```
 
 5. A reader thread connects to `serial_socket`, strips ANSI/CSI escape sequences, validates UTF-8, and
@@ -213,21 +227,33 @@ SDK_DIR=$SDK_DIR WORK=$PWD/build GUEST=$PWD/guest-out bash scripts/stage-hap-ass
 
 ## Verification
 
-Passed in CI for the published `.hap` (details in `dist/verify-report.md`, also uploaded to the release):
+Passed in CI (run 51911635565) and re-verified after downloading the published release asset back
+into a fresh directory (`dist/verify-report.md` and the `verify-report.md` attached to the release):
 
-- `hap-sign-tool.jar verify-app`: `verify-app success`
+- release asset download: size 62,658,795 bytes, local sha256 == `SHA256SUMS.txt` == GitHub API asset
+  digest `sha256:61910d570827d26632ec133a47e471bfa0b85e01eab7ed5382833b6d3147f017`
+- local `hap-sign-tool.jar verify-app` (Java 21): `Digest verify result: true`, `verify-app success`
 - `ets/modules.abc`, `libs/arm64-v8a/{libboxcraft_qemu.so, libqemu-system-aarch64-tci.so, libqemu-img.so,
   libslirp.so.0, libc++_shared.so}`, `resources/rawfile/vm/{kernel_aarch64, initramfs.cpio.gz}`,
   `resources/rawfile/qemu/efi-virtio.rom` all present in the signed HAP
 - every packaged `.so` is ELF64 / AArch64; `DT_NEEDED` closure 0 missing against packaged libs + NDK
   sysroot stub libs; undefined dynamic symbols resolve against sysroot + `libc++_shared.so` (0 unresolved
-  non-weak symbols); `libc++_shared.so` byte-identical to the stock NDK file
+  non-weak symbols, 0 glibc-only symbols); `libc++_shared.so` byte-identical to the stock NDK file
 - exported dynamic symbols present: `qemu_system_entry` (`libqemu-system-aarch64-tci.so`),
   `qemu_img_entry` (`libqemu-img.so`), `RegisterBoxcraftQemuModule`, `box_version`, `box_evaluate`,
   `box_free_string` (`libboxcraft_qemu.so`, all `box_*` resolved inside the Rust staticlib link)
+- the QEMU `.so` contains the TCI interpreter (`tci_clz32`, `tci_compare32`, `tci_qemu_st_rrr`,
+  `print_insn_tci`), while glib/pixman/pcre2/zstd/zlib are linked statically into it
 - host `cargo test --release` on the vendored `boxcraft-model` bridge passes
-- host `qemu-system-aarch64` boot of the bundled guest image: banner, `uname -a` (aarch64),
-  `/proc/cpuinfo`, `free`, `poweroff -f` → QEMU exit code 0 (host log excerpt in the release notes)
+- host `qemu-system-aarch64` (QEMU 10.2.1 on the runner) boot of the bundled guest image: banner,
+  `uname -a` (aarch64), `/proc/cpuinfo`, `free`, `poweroff -f` → QEMU exit code 0 (host log excerpt in
+  the release notes)
+
+One issue found and fixed during CI bring-up: `virtio-net-pci` initially aborted on the runner because
+Ubuntu's host `qemu-system-arm` package lacks `efi-virtio.rom`; the app now passes `romfile=` (empty) on
+`virtio-net-pci` and `virtio-blk-pci` so no option ROM is required for direct kernel boot (the bundled
+`efi-virtio.rom` + `-L <filesDir>/qemu` is still shipped for compatibility), and the host boot check
+mirrors the app's device arguments.
 
 **Untested on a physical HarmonyOS/OpenHarmony device.** In particular the TCI interpreter speed and
 the HarmonyOS sandbox's `fork`/`dlopen` behaviour for the cross-built QEMU library could only be matched
