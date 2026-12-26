@@ -67,14 +67,19 @@ def main():
             break
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(5.0)
             s.connect(ser)
             sock = s
             break
         except OSError:
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001
+                pass
             time.sleep(0.1)
     if sock is None:
         out = proc.stdout.read().decode(errors="replace") if proc.stdout else ""
-        print("could not connect serial socket; qemu output:\n" + out[-2000:])
+        print("could not connect serial socket; qemu rc=", proc.poll(), "output:\n" + out[-4000:])
         if proc.poll() is None:
             proc.kill()
         return 1
@@ -89,8 +94,11 @@ def main():
         if r:
             try:
                 data = sock.recv(65536)
-            except BlockingIOError:
+            except (BlockingIOError, InterruptedError):
                 data = b""
+            except OSError as e:
+                print(f"serial socket closed: {e}", flush=True)
+                break
             if not data:
                 break
             transcript += data
@@ -125,11 +133,19 @@ def main():
     except subprocess.TimeoutExpired:
         proc.kill()
         rc = proc.wait()
+    qemu_extra = ""
+    try:
+        if proc.stdout is not None:
+            qemu_extra = proc.stdout.read().decode(errors="replace")
+    except Exception:  # noqa: BLE001
+        qemu_extra = ""
 
     text = transcript.decode(errors="replace")
     # strip ANSI CSI sequences for the readable log
     import re
     clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).replace("\r", "")
+    if qemu_extra.strip():
+        clean += "\n---- qemu stdout/stderr ----\n" + re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", qemu_extra)
     log_path = os.path.abspath(a.log)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     with open(log_path, "w", encoding="utf-8") as f:
@@ -157,6 +173,10 @@ def main():
     lines = [ln for ln in clean.splitlines() if ln.strip()]
     for ln in lines[-22:]:
         print(ln[:160])
+    if not ok:
+        print("---- qemu stdout/stderr (tail) ----")
+        for ln in qemu_extra.splitlines()[-30:]:
+            print(ln[:220])
     if a.summary_json:
         with open(a.summary_json, "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2)
