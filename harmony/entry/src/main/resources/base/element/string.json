@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "BoxCraft VM module (QEMU TCI)" },
+    { "name": "EntryAbility_desc", "value": "BoxCraft VM console powered by QEMU libqemu-system-aarch64 TCI" },
+    { "name": "EntryAbility_label", "value": "BoxCraft VM" }
+  ]
+}

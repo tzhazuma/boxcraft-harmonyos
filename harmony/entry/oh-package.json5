@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "BoxCraft VM entry module",
+  "main": "",
+  "author": "tzhazuma",
+  "license": "GPL-2.0-only",
+  "dependencies": {}
+}

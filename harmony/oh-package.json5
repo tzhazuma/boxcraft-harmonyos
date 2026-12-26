@@ -1,0 +1,10 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "boxcraft-harmonyos",
+  "version": "0.1.0",
+  "description": "BoxCraft for HarmonyOS - ArkUI workbench + upstream boxcraft-model + embedded QEMU (libqemu-system-aarch64 TCI)",
+  "main": "",
+  "author": "tzhazuma",
+  "license": "GPL-2.0-only",
+  "dependencies": {}
+}

@@ -1,0 +1,23 @@
+# Build outputs / generated assets (produced by CI and scripts/)
+build/
+dist/
+guest-out/
+rust/boxcraft/target/
+rust/boxcraft/vendor/
+rust/boxcraft/Cargo.lock
+harmony/.hvigor/
+harmony/hvigor/.hvigor/
+harmony/oh_modules/
+harmony/entry/oh_modules/
+harmony/entry/build/
+harmony/entry/.preview/
+harmony/local.properties
+harmony/entry/libs/arm64-v8a/*.so
+harmony/entry/libs/arm64-v8a/*.so.*
+harmony/entry/src/main/resources/rawfile/vm/*
+harmony/entry/src/main/resources/rawfile/qemu/*
+!harmony/entry/src/main/resources/rawfile/vm/.gitkeep
+!harmony/entry/src/main/resources/rawfile/qemu/.gitkeep
+scripts/_tmp_*.sh
+__pycache__/
+*.pyc

@@ -1,0 +1,18 @@
+{
+  "boxcraft": {
+    "owner": "storytold",
+    "repo": "boxcraft",
+    "tag": "main",
+    "commit": "e6a3e069dc78a352d3585b8d2c355f715f72a204",
+    "sha": "e6a3e069dc78a352d3585b8d2c355f715f72a204",
+    "version": "0.1.0",
+    "vcode": 100,
+    "bundle": "org.tzhazuma.boxcraft.ohos",
+    "title": "BoxCraft Core 0.1.0 + QEMU TCI",
+    "app_label": "BoxCraft VM",
+    "crates": "model",
+    "extra": [],
+    "sym_prefix": "box_",
+    "crate_list": "boxcraft-model"
+  }
+}

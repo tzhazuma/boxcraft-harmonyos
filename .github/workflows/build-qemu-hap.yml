@@ -1,0 +1,282 @@
+name: Build BoxCraft + QEMU (TCI) OpenHarmony HAP
+
+# Builds, on ubuntu-latest:
+#   1. pinned guest image: Alpine Linux 3.22 netboot kernel (vmlinuz-virt, 6.12.115-0-virt)
+#      + Alpine 3.22.1 minirootfs packed into initramfs.cpio.gz with a /init shell launcher
+#   2. host qemu-system-aarch64 validation that the guest kernel+initramfs boots to a shell
+#   3. OpenHarmony arm64 static dependency stack (zlib, zstd, pcre2, glib 2.82.0, pixman)
+#      and harmoninux/qemu branch hish-libqemu (QEMU 10.2.0) with --enable-tcg-interpreter,
+#      yielding libqemu-system-aarch64-tci.so, libqemu-img.so and libslirp.so.0
+#   4. vendored upstream boxcraft-model crate (storytold/boxcraft @ e6a3e069) + C ABI bridge
+#   5. libboxcraft_qemu.so NAPI module (dlopen/dlsym loader, serial socket, QMP, qemu-img)
+#   6. hvigorw assembleHap -> offline signing (scripts/ohos_sign.py) -> verify_hap.py
+#   7. GitHub Release boxcraft-qemu-v0.1.0-ohos with the signed .hap + SHA256SUMS.txt
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish signed .hap + SHA256SUMS.txt to the GitHub Release"
+        default: true
+        type: boolean
+      skip_cache:
+        description: "Ignore cached buildroot / QEMU build directories"
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-boxcraft-qemu
+  cancel-in-progress: false
+
+env:
+  TC_ROOT: ${{ github.workspace }}/.ohos-toolchain
+  BUILD_DIR: ${{ github.workspace }}/build
+  GUEST_OUT: ${{ github.workspace }}/guest-out
+  QEMU_COMMIT: 50ce7096eb6b338bee88a0960c543f93f1b16959
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install build dependencies (meson>=1.5, ninja, cmake, patchelf, host qemu for guest boot check)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config patchelf git curl ca-certificates \
+            autoconf automake libtool gettext bison flex python3-pip python3-venv \
+            qemu-system-arm
+          python3 -m pip install --break-system-packages --upgrade "meson>=1.5" ninja
+          meson --version
+          ninja --version
+          qemu-system-aarch64 --version | head -1
+
+      - name: Install Rust stable with aarch64-unknown-linux-ohos target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-ohos
+
+      - name: Restore OpenHarmony SDK + CLT cache
+        id: tc_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-clt-5.0.11.100-v1
+
+      - name: Set up OpenHarmony SDK and CLT (download once per cache)
+        run: python3 scripts/setup_ohos_toolchain.py --root "$TC_ROOT" --workers 16
+
+      - name: Save OpenHarmony SDK + CLT cache
+        if: always() && steps.tc_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-clt-5.0.11.100-v1
+
+      - name: Restore buildroot static deps cache
+        id: br_cache
+        if: github.event.inputs.skip_cache != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/buildroot
+          key: boxcraft-buildroot-v1-${{ hashFiles('scripts/build-qemu-ohos.sh', 'scripts/patches/zstd-0001-qsort.diff') }}
+
+      - name: Restore QEMU build tree cache (qemu-src incl. build/ + out/)
+        id: qemu_cache
+        if: github.event.inputs.skip_cache != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/qemu-src
+            build/out
+          key: boxcraft-qemu-${{ env.QEMU_COMMIT }}-${{ hashFiles('scripts/build-qemu-ohos.sh') }}
+
+      - name: Build guest image (Alpine vmlinuz-virt + minirootfs -> initramfs.cpio.gz)
+        run: bash scripts/build-guest-image.sh "$GUEST_OUT" "$BUILD_DIR/guest-work"
+
+      - name: Validate guest image with host qemu-system-aarch64 (boot to shell + poweroff)
+        run: |
+          set -euo pipefail
+          python3 scripts/host_boot_check.py \
+            --qemu qemu-system-aarch64 \
+            --kernel "$GUEST_OUT/kernel_aarch64" \
+            --initrd "$GUEST_OUT/initramfs.cpio.gz" \
+            --work "$BUILD_DIR/host-boot" \
+            --log "$BUILD_DIR/host-boot/host-boot.log" \
+            --summary-json "$BUILD_DIR/host-boot/summary.json" \
+            --timeout 360
+
+      - name: Build OpenHarmony buildroot deps + QEMU 10.2.0 (hish-libqemu, TCG interpreter)
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+          WORK: ${{ env.BUILD_DIR }}
+          JOBS: 4
+        run: bash scripts/build-qemu-ohos.sh
+
+      - name: Save buildroot cache
+        if: success() && steps.br_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: build/buildroot
+          key: boxcraft-buildroot-v1-${{ hashFiles('scripts/build-qemu-ohos.sh', 'scripts/patches/zstd-0001-qsort.diff') }}
+
+      - name: Save QEMU build tree cache
+        if: success() && steps.qemu_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/qemu-src
+            build/out
+          key: boxcraft-qemu-${{ env.QEMU_COMMIT }}-${{ hashFiles('scripts/build-qemu-ohos.sh') }}
+
+      - name: Vendor upstream boxcraft-model (storytold/boxcraft @ e6a3e069) and run host cargo test
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_vendor.py \
+            --app boxcraft --apps-json apps.json \
+            --work "$RUNNER_TEMP/vendor-src" --out rust/boxcraft/vendor
+          (cd rust/boxcraft && cargo test --release 2>&1 | tail -30)
+
+      - name: Cross-compile Rust bridge (boxcraft-model, aarch64-unknown-linux-ohos)
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+        run: |
+          set -euo pipefail
+          BIN="$SDK_DIR/12/native/llvm/bin"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$BIN/aarch64-unknown-linux-ohos-clang++"
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_AR="$BIN/llvm-ar"
+          export AR_aarch64_unknown_linux_ohos="$BIN/llvm-ar"
+          export CC_aarch64_unknown_linux_ohos="$BIN/aarch64-unknown-linux-ohos-clang"
+          export CXX_aarch64_unknown_linux_ohos="$BIN/aarch64-unknown-linux-ohos-clang++"
+          (cd rust/boxcraft && cargo build --release --target aarch64-unknown-linux-ohos)
+          ls -l rust/boxcraft/target/aarch64-unknown-linux-ohos/release/libboxcraft_ohos_bridge.a
+
+      - name: Cross-compile NAPI bridge libboxcraft_qemu.so (dlopen/dlsym QEMU loader + serial/QMP)
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+        run: bash scripts/build-napi.sh
+
+      - name: Stage QEMU libraries + guest rawfiles into the HAP project
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+          WORK: ${{ env.BUILD_DIR }}
+          GUEST: ${{ env.GUEST_OUT }}
+        run: bash scripts/stage-hap-assets.sh
+
+      - name: Build HAP with hvigorw assembleHap
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+          CLT_DIR: ${{ env.TC_ROOT }}/command-line-tools
+        run: |
+          set -euo pipefail
+          export OHOS_BASE_SDK_HOME="$SDK_DIR"
+          export DEVECO_SDK_HOME="$SDK_DIR"
+          export DEVECO_NODE_HOME="$(dirname "$(dirname "$(command -v node)")")"
+          export NODE_HOME="$DEVECO_NODE_HOME"
+          echo "sdk.dir=$SDK_DIR" > harmony/local.properties
+          (cd harmony && bash "$CLT_DIR/bin/hvigorw" assembleHap --mode module -p product=default --no-daemon)
+          unsigned="harmony/entry/build/default/outputs/default/entry-default-unsigned.hap"
+          test -f "$unsigned"
+          ls -l "$unsigned"
+          unzip -l "$unsigned" > "$RUNNER_TEMP/unsigned-list.txt"
+          echo "== unsigned HAP libs/rawfiles:"
+          grep -E "libs/arm64-v8a|rawfile/vm|rawfile/qemu|modules.abc" "$RUNNER_TEMP/unsigned-list.txt" || true
+          for f in \
+            libs/arm64-v8a/libboxcraft_qemu.so \
+            libs/arm64-v8a/libqemu-system-aarch64-tci.so \
+            libs/arm64-v8a/libqemu-img.so \
+            libs/arm64-v8a/libslirp.so.0 \
+            libs/arm64-v8a/libc++_shared.so \
+            ets/modules.abc \
+            resources/rawfile/vm/kernel_aarch64 \
+            resources/rawfile/vm/initramfs.cpio.gz \
+            resources/rawfile/qemu/efi-virtio.rom; do
+            grep -q " $f\$" "$RUNNER_TEMP/unsigned-list.txt" || { echo "MISSING from unsigned HAP: $f"; exit 1; }
+          done
+          echo "all expected libs and rawfiles are packaged in the unsigned HAP"
+
+      - name: Sign HAP offline (scripts/ohos_sign.py) and verify-app
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python3 scripts/ohos_sign.py \
+            --unsigned "harmony/entry/build/default/outputs/default/entry-default-unsigned.hap" \
+            --out "dist/boxcraft-0.1.0-qemu-openharmony-arm64.hap" \
+            --bundle "org.tzhazuma.boxcraft.ohos" --version-name "0.1.0" --version-code 100 \
+            --min-api 12 \
+            --materials "$GITHUB_WORKSPACE/signing" \
+            --jar "$SDK_DIR/12/toolchains/lib/hap-sign-tool.jar" \
+            --work "dist/sign-work"
+
+      - name: Verify signed HAP (layout, ELF64 AArch64, NEEDED closure, dlsym symbols, ELF audit)
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_hap.py \
+            --hap "dist/boxcraft-0.1.0-qemu-openharmony-arm64.hap" \
+            --ndk "$SDK_DIR/12/native" \
+            --jar "$SDK_DIR/12/toolchains/lib/hap-sign-tool.jar" \
+            --work "dist/verify-work" \
+            --report "dist/verify-report.md"
+          cp -f build/host-boot/host-boot.log dist/host-boot.log
+          cp -f build/host-boot/summary.json dist/host-boot-summary.json
+          (cd dist && sha256sum boxcraft-0.1.0-qemu-openharmony-arm64.hap > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Publish Release boxcraft-qemu-v0.1.0-ohos
+        if: success() && github.event.inputs.publish != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="boxcraft-qemu-v0.1.0-ohos"
+          HAP="$GITHUB_WORKSPACE/dist/boxcraft-0.1.0-qemu-openharmony-arm64.hap"
+          SUMS="$GITHUB_WORKSPACE/dist/SHA256SUMS.txt"
+          REPORT="$GITHUB_WORKSPACE/dist/verify-report.md"
+          python3 scripts/make_release_notes.py \
+            --dist "$GITHUB_WORKSPACE/dist" \
+            --host-boot-dir "$GITHUB_WORKSPACE/build/host-boot" \
+            --out "$RUNNER_TEMP/release-notes.md" \
+            --qemu-commit "$QEMU_COMMIT"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$HAP" "$SUMS" "$REPORT"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "BoxCraft VM + QEMU (TCI) - OpenHarmony arm64 (.hap)" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              "$HAP" "$SUMS" "$REPORT"
+          fi
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets:[.assets[]|{name,size,digest}]}'
+
+      - name: Upload HAP + reports as workflow artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boxcraft-qemu-hap
+          path: |
+            dist/boxcraft-0.1.0-qemu-openharmony-arm64.hap
+            dist/SHA256SUMS.txt
+            dist/verify-report.md
+            build/host-boot/host-boot.log
+            build/host-boot/summary.json
+          if-no-files-found: warn
